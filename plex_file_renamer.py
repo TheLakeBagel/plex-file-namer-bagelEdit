@@ -228,22 +228,56 @@ class TMDbAPI:
         
         return None
     
-    def get_episode_details(self, tv_id: int, season_number: int, episode_number: int) -> Optional[Dict[str, Any]]:
-        """Get detailed episode information including title"""
+    def get_episode_details(self, tv_id: int, season_number: int, episode_number: int, raw_filename: str = None) -> Optional[Dict[str, Any]]:
+        """
+        Get detailed episode information including title.
+        If raw_filename is provided, parses bracket notation to extract and clean
+        the episode title directly from the filename before falling back to the API.
+        e.g. "The Office [2.02] Casino Night"
+        """
         params = {'api_key': self.api_key}
-        
         try:
             response = requests.get(
-                f"{self.BASE_URL}/tv/{tv_id}/season/{season_number}/episode/{episode_number}", 
+                f"{self.BASE_URL}/tv/{tv_id}/season/{season_number}/episode/{episode_number}",
                 params=params
             )
             response.raise_for_status()
-            return response.json()
+            data = response.json()
+
+            # If a raw filename was passed, parse it and override the episode title
+            if raw_filename:
+                parsed = self.parse_episode_filename(raw_filename)
+                if parsed and parsed['episode_title']:
+                    data['name'] = parsed['episode_title']
+                    data['show_name'] = parsed['show_name']  # Bonus: clean show name attached to response
+
+            return data
+
         except requests.exceptions.RequestException as e:
             print(f"Error getting episode details: {e}")
-        
         return None
 
+    @staticmethod
+    def parse_episode_filename(filename: str) -> Optional[Dict[str, str]]:
+        """
+        Parse filenames containing bracket season/episode notation.
+        e.g. "The Office [2.02] Casino Night" -> {
+        'show_name': 'The Office',
+        'season': '2',
+        'episode': '02',
+        'episode_title': 'Casino Night'
+    }
+    """
+        match = re.match(r'^(.+?)\s*\[(\d+)\.(\d+)\]\s*(.+)?$', filename)
+        if not match:
+            return None
+
+        return {
+        'show_name': match.group(1).strip(),
+        'season':    match.group(2),
+        'episode':   match.group(3),
+        'episode_title': match.group(4).strip() if match.group(4) else ''
+    }
 
 class PlexFileNamer:
     """Format filenames according to Plex naming conventions"""
@@ -260,6 +294,7 @@ class PlexFileNamer:
             r'^[Ss](\d+)$',                    # S1, S01, s1, s01
             r'^[Ss]eason\s*(\d+)$',           # Season 1, Season01, season 1
             r'^(\d+)$',                        # Just a number (1, 01)
+            r'^\[(\d+)\.\d+\]$'			#[Season.Episode] ##[2.11]
         ]
         
         for pattern in season_patterns:
@@ -311,6 +346,21 @@ class PlexFileNamer:
         """
         # Remove file extension
         name = Path(filename).stem
+
+        # Bracket season.episode detection BEFORE any bracket stripping
+        # Handles "The Office [2.02] Casino Night" format
+        bracket_match = re.match(r'^(.+?)\s*\[(\d+)\.(\d+)\]\s*(.*)$', name)
+        if bracket_match:
+                show_name     = bracket_match.group(1).strip()
+                season_num    = bracket_match.group(2)
+                episode_num   = bracket_match.group(3)
+
+                return (
+                show_name,
+                None,
+                season_num.zfill(2),
+                episode_num.zfill(2)
+                )
         
         # Pre-process: Remove bracketed optional info (quality, codecs, etc.)
         # This handles already-renamed files like "Movie (2019) [1080p H264].mp4"
